@@ -78,10 +78,7 @@ fetchTo "$HOST/ihub-viewer/repository/recipes?summaryOnly=true&source=local" \
 VERSIONS=$(jq -r "$JQ_VERSION_KEY"'
     [ .[]
       | select(.readable != false and .id != null)
-      | ("_" + ((.version // "") | gsub("\\."; "_"))) as $suffix
-      | { id, version,
-          base: (if .version != null and (.id | endswith($suffix))
-                 then .id[0:(.id | length) - ($suffix | length)] else .id end) } ]
+      | { id, version, base: baseof } ]
     # by project, newest version first
     | group_by(.base) | map(sort_by(.version | vkey) | reverse) | flatten
     | .[] | [.base, .id] | @tsv' "$WORK/recipes.json") || die "could not read the project listing"
@@ -95,8 +92,9 @@ LISTED=$(printf '%s\n' "$VERSIONS" | cut -f1 | sort -u | while IFS= read -r b; d
 PLACEHOLDER_DIRS=$(jq -r '.[] | select(.readable == false and .id != null) | .id' "$WORK/recipes.json" \
     | while IFS= read -r i; do fsName "$i"; echo; done)
 placeholderOf() {
-    printf '%s\n' "$PLACEHOLDER_DIRS" | awk -v d="$1_" \
-        'index($0, d) == 1 && substr($0, length(d) + 1, 1) ~ /[0-9]/ { found = 1 } END { exit !found }'
+    # ENVIRON, not -v: awk -v reads backslash escapes in the value.
+    printf '%s\n' "$PLACEHOLDER_DIRS" | D="$1_" awk \
+        'BEGIN { d = ENVIRON["D"] } index($0, d) == 1 && substr($0, length(d) + 1, 1) ~ /[0-9]/ { found = 1 } END { exit !found }'
 }
 
 # Which versions to download, as `baseId <TAB> versionedId`.
@@ -108,11 +106,17 @@ if [ ${#NAMES[@]} -eq 0 ]; then
     [ -n "$TARGETS" ] || { echo "no projects on $ENVIRONMENT"; exit 0; }
 else
     for name in "${NAMES[@]}"; do
-        line=$(printf '%s\n' "$VERSIONS" | awk -F'\t' -v n="$name" '$2 == n { print; exit }')
-        [ -z "$line" ] && line=$(printf '%s\n' "$VERSIONS" | awk -F'\t' -v n="$name" '$1 == n { print; exit }')
+        line=$(printf '%s\n' "$VERSIONS" | N="$name" awk -F'\t' '$2 == ENVIRON["N"] { print; exit }')
+        [ -z "$line" ] && line=$(printf '%s\n' "$VERSIONS" | N="$name" awk -F'\t' '$1 == ENVIRON["N"] { print; exit }')
         if [ -z "$line" ]; then
             >&2 echo "error: there is no project '$name' on $ENVIRONMENT"
             failures=$((failures + 1))
+            continue
+        fi
+        # One version of a project per run: naming it twice, or by base and
+        # versioned id, downloads the first named.
+        if printf '%s' "$TARGETS" | cut -f1 | grep -Fxq -- "${line%%$'\t'*}"; then
+            echo "note: '$name' names a project already being downloaded; skipped"
             continue
         fi
         TARGETS="${TARGETS}${line}"$'\n'

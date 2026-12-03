@@ -27,12 +27,21 @@ require() {
 }
 
 # jq: `vkey` turns a version into a key that sorts and compares the way
-# versions do: numeric parts padded to the same length, so 1.2 equals 1.2.0, and
-# a release after its pre-release, so 1.0.0-beta is older than 1.0.0.
+# versions do: numeric parts padded to the same length, so 1.2 equals 1.2.0; a
+# release after its pre-releases, so 1.0.0-beta is older than 1.0.0; and a
+# pre-release compared as semver does, identifier by identifier, numbers as
+# numbers and before words, so beta.2 is older than beta.10. (jq orders numbers
+# before strings, and a shorter array before a longer one it starts.)
 JQ_VERSION_KEY='def vkey: (. // "0") | tostring
     | (split("-") | .[0]) as $core | (split("-") | .[1:] | join("-")) as $pre
     | ((($core | split(".") | map((capture("^(?<n>[0-9]+)")? // {n: "0"}).n | tonumber)) + [0,0,0,0,0,0])[0:6])
-      + [(if $pre == "" then 1 else 0 end), $pre];'
+      + [(if $pre == "" then 1 else 0 end),
+         ($pre | if . == "" then [] else split(".") | map(if test("^[0-9]+$") then tonumber else . end) end)];
+# jq: `baseof` is baseIdOf below, for a listing entry {id, version}.
+def baseof: ("_" + ((.version // "") | gsub("\\."; "_"))) as $suffix
+    | if .version != null and .version != "" and (.id | endswith($suffix))
+      then .id[0:(.id | length) - ($suffix | length)]
+      else .id | sub("_[0-9]+_[0-9]+_[0-9]+$"; "") end;'
 
 #------------------------------------------------------------------------------
 # A project's base id from its id and version, the way the server and the

@@ -89,7 +89,9 @@ if [ ${#NAMES[@]} -eq 0 ]; then
     [ -n "$TARGETS" ] || { echo "no integrations on $ENVIRONMENT"; exit 0; }
 else
     for name in "${NAMES[@]}"; do
-        if printf '%s\n' "$ALL_IDS" | grep -Fxq -- "$name"; then
+        if printf '%s' "$TARGETS" | grep -Fxq -- "$name"; then
+            continue
+        elif printf '%s\n' "$ALL_IDS" | grep -Fxq -- "$name"; then
             TARGETS="${TARGETS}${name}"$'\n'
         elif printf '%s\n' "$UNREADABLE_IDS" | grep -Fxq -- "$name"; then
             >&2 echo "error: you may list integration '$name' on $ENVIRONMENT but not read it"

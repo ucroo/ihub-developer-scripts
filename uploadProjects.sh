@@ -132,7 +132,8 @@ for name in "${NAMES[@]}"; do
 
     # Stage a copy to upload, and normalise it as a download is, so it can be
     # compared with the server's.
-    stage="$WORK/stage/$(fsName "$base")"
+    # Named for the versioned id, as the server's own zip names its directory.
+    stage="$WORK/stage/$(fsName "$versioned")"
     rm -rf "$stage" && mkdir -p "$(dirname "$stage")" && cp -R "$src" "$stage" || { failures=$((failures + 1)); continue; }
     find "$stage" -name .DS_Store -delete
     # The range is filled before comparing, as the server's copy has it filled
@@ -147,7 +148,7 @@ for name in "${NAMES[@]}"; do
     curlStatus=$?
     newest=""
     if [ "$code" = "200" ]; then
-        newest=$(jq -r '.versions[0].version // empty' "$WORK/project.json")
+        newest=$(jq -r "$JQ_VERSION_KEY"'.versions | map(.version // empty) | max_by(vkey) // empty' "$WORK/project.json")
     elif [ "$code" != "404" ]; then
         validateHttpResponse "$curlStatus" "$code" "$base" "$WORK/project.json"
         failures=$((failures + 1))

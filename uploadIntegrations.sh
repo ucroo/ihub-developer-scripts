@@ -93,9 +93,6 @@ trap 'rm -rf "$WORK"' EXIT
 fetchTo "$HOST/ihub-viewer/repository/integrations" \
     "$WORK/integrations.json" "integration listing" "application/json" || exit 1
 
-# An integration's directory, normalised as a download is and without the
-# files and fields an upload does not carry (withheld.json, and active, which
-# the server sets false on every upload), so two can be compared.
 # Resume an integration: run its onReactivate steps. Prints the outcome.
 resume() {
     local id="$1" code curlStatus
@@ -112,6 +109,9 @@ resume() {
     return 1
 }
 
+# An integration's directory, normalised as a download is and without the
+# files and fields an upload does not carry (withheld.json, and active, which
+# the server sets false on every upload), so two can be compared.
 comparable() {
     local dir="$1"
     rm -f "$dir/withheld.json"
@@ -203,6 +203,11 @@ for name in "${NAMES[@]}"; do
 
     if [ "$DRY_RUN" = true ]; then
         echo "  dry run: not uploaded"
+        if [ "$RESUME" = true ] && { [ "$wasActive" = true ] || [ "$ALL" != true ]; }; then
+            echo "  dry run: an upload would pause it, then resume it"
+        elif [ "$wasActive" = true ]; then
+            echo "  dry run: an upload would pause it, and leave it paused"
+        fi
         continue
     fi
 
