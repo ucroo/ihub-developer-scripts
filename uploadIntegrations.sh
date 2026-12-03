@@ -81,7 +81,7 @@ fi
 
 CURL_ARGS="${CURL_ARGS:-}"
 unset FLOW_TOKEN
-source setEnvForUpload.sh "$ENVIRONMENT"
+source "$SCRIPT_DIR/setEnvForUpload.sh" "$ENVIRONMENT"
 [ -n "${FLOW_TOKEN:-}" ] || exit 1
 
 WORK=$(mktemp -d)
@@ -140,11 +140,28 @@ for name in "${NAMES[@]}"; do
         serverDir="$WORK/server"
         mine="$WORK/mine"
         rm -rf "$mine" && cp -R "$stage" "$mine"
-        if fetchTo "$HOST/ihub-viewer/repository/integrations?format=flow-zip&id=$(urlEncode "$id")" \
+        # A server copy that cannot be read is a failure, not a change:
+        # uploading on it would pause the integration for nothing.
+        if ! fetchTo "$HOST/ihub-viewer/repository/integrations?format=flow-zip&id=$(urlEncode "$id")" \
                 "$serverZip" "$id" "application/zip" \
-                && unzipTo "$serverZip" "$serverDir" \
-                && comparable "$serverDir" >/dev/null 2>&1 && comparable "$mine" \
-                && diff -r -q "$serverDir" "$mine" > /dev/null; then
+                || ! unzipTo "$serverZip" "$serverDir" \
+                || ! comparable "$serverDir" >/dev/null 2>&1 || ! comparable "$mine"; then
+            >&2 echo "  error: could not read $ENVIRONMENT's copy of $id to compare it; not uploaded (--force skips the comparison)"
+            failures=$((failures + 1))
+            continue
+        fi
+        # An upload never removes anything, so what only the server has stays
+        # whatever is sent: it is no reason to upload. Name the parts, as their
+        # owner still lists them.
+        (cd "$serverDir" && find . -type f) | while IFS= read -r f; do
+            if [ ! -e "$mine/$f" ]; then
+                case "$f" in
+                    ./parts/*/*.json) echo "  warning: ${f#./} is on $ENVIRONMENT but not here; an upload leaves it there. Delete it on the server if it should go." ;;
+                esac
+                rm -f "$serverDir/$f"
+            fi
+        done
+        if diff -r -q "$serverDir" "$mine" > /dev/null; then
             echo "  unchanged on $ENVIRONMENT, skipped"
             continue
         fi

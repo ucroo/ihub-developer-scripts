@@ -66,7 +66,7 @@ fi
 
 CURL_ARGS="${CURL_ARGS:-}"
 unset FLOW_TOKEN
-source setEnvForUpload.sh "$ENVIRONMENT"
+source "$SCRIPT_DIR/setEnvForUpload.sh" "$ENVIRONMENT"
 [ -n "${FLOW_TOKEN:-}" ] || exit 1
 
 WORK=$(mktemp -d)

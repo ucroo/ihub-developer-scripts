@@ -78,7 +78,7 @@ fi
 
 CURL_ARGS="${CURL_ARGS:-}"
 unset FLOW_TOKEN
-source setEnvForUpload.sh "$ENVIRONMENT"
+source "$SCRIPT_DIR/setEnvForUpload.sh" "$ENVIRONMENT"
 [ -n "${FLOW_TOKEN:-}" ] || exit 1
 
 WORK=$(mktemp -d)
@@ -138,8 +138,11 @@ for name in "${NAMES[@]}"; do
     stage="$WORK/stage/$(fsName "$base")"
     rm -rf "$stage" && mkdir -p "$(dirname "$stage")" && cp -R "$src" "$stage" || { failures=$((failures + 1)); continue; }
     find "$stage" -name .DS_Store -delete
+    # The range is filled before comparing, as the server's copy has it filled
+    # from the last upload; the server's copy is filled the same way below.
     rewriteJson "$stage/metadata.json" ".id = $(jq -n --arg id "$versioned" '$id')" \
-        && normaliseProject "$stage" || { failures=$((failures + 1)); continue; }
+        && normaliseProject "$stage" && rangeNote=$(fillVersionRange "$stage/metadata.json") \
+        || { failures=$((failures + 1)); continue; }
 
     # Where the server is: its newest version of this project, if it has one.
     code=$(curl $CURL_ARGS -s -o "$WORK/project.json" -w "%{http_code}" -H "flow-token: $FLOW_TOKEN" \
@@ -170,14 +173,26 @@ for name in "${NAMES[@]}"; do
             if [ "$FORCE" != true ]; then
                 serverZip="$WORK/server.zip"
                 serverDir="$WORK/server"
-                if fetchTo "$HOST/ihub-viewer/repository/recipes/$(urlEncode "$versioned")?format=flow-zip" \
-                        "$serverZip" "$versioned" "application/zip" && unzipTo "$serverZip" "$serverDir"; then
-                    roots=("$serverDir"/*)
-                    if [ ${#roots[@]} -eq 1 ] && [ -d "${roots[0]}" ] && normaliseProject "${roots[0]}" >/dev/null 2>&1 \
-                            && diff -r -q "${roots[0]}" "$stage" > /dev/null; then
-                        echo "  unchanged on $ENVIRONMENT, skipped"
-                        continue
-                    fi
+                # A server copy that cannot be read is a failure, not a change:
+                # uploading on it would replace the version blind.
+                if ! fetchTo "$HOST/ihub-viewer/repository/recipes/$(urlEncode "$versioned")?format=flow-zip" \
+                        "$serverZip" "$versioned" "application/zip" || ! unzipTo "$serverZip" "$serverDir"; then
+                    >&2 echo "  error: could not read $ENVIRONMENT's copy of $versioned to compare it; not uploaded (--force skips the comparison)"
+                    failures=$((failures + 1))
+                    continue
+                fi
+                roots=("$serverDir"/*)
+                # Fill the server copy's range as the stage's was, so a range
+                # neither declares is not a difference.
+                if [ ${#roots[@]} -ne 1 ] || [ ! -d "${roots[0]}" ] || ! normaliseProject "${roots[0]}" >/dev/null 2>&1 \
+                        || ! fillVersionRange "${roots[0]}/metadata.json" >/dev/null; then
+                    >&2 echo "  error: $ENVIRONMENT's copy of $versioned is not a project zip; not uploaded (--force skips the comparison)"
+                    failures=$((failures + 1))
+                    continue
+                fi
+                if diff -r -q "${roots[0]}" "$stage" > /dev/null; then
+                    echo "  unchanged on $ENVIRONMENT, skipped"
+                    continue
                 fi
             fi
             echo "  replacing version $version in place"
@@ -186,7 +201,7 @@ for name in "${NAMES[@]}"; do
         fi
     fi
 
-    fillVersionRange "$stage/metadata.json" || { failures=$((failures + 1)); continue; }
+    [ -n "$rangeNote" ] && echo "$rangeNote"
 
     if [ "$DRY_RUN" = true ]; then
         echo "  dry run: not uploaded"

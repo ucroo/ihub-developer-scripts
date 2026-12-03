@@ -63,7 +63,7 @@ fi
 
 CURL_ARGS="${CURL_ARGS:-}"
 unset FLOW_TOKEN
-source setEnvForUpload.sh "$ENVIRONMENT"
+source "$SCRIPT_DIR/setEnvForUpload.sh" "$ENVIRONMENT"
 [ -n "${FLOW_TOKEN:-}" ] || exit 1
 
 WORK=$(mktemp -d)
@@ -86,6 +86,13 @@ VERSIONS=$(jq -r '
     # by project, newest version first
     | sort_by(.base, (.version | nums | map(-.)))
     | .[] | [.base, .id] | @tsv' "$WORK/recipes.json") || die "could not read the project listing"
+
+# Every project the server lists, readable or not, as directory names. Pruning
+# keeps these: a project you may list but not read is not downloaded, but it is
+# still on the server. A placeholder has only an id, so its version suffix is
+# cut off the way a base id never ends.
+LISTED=$(jq -r '.[] | select(.id != null) | .id' "$WORK/recipes.json" | sed -E 's/_[0-9]+_[0-9]+_[0-9]+$//' | sort -u \
+    | while IFS= read -r b; do fsName "$b"; echo; done)
 
 # Which versions to download, as `baseId <TAB> versionedId`.
 failures=0
@@ -156,7 +163,7 @@ if [ "$PRUNE" = true ]; then
         for dir in "$OUT"/*/; do
             dir="${dir%/}"
             [ -f "$dir/metadata.json" ] || continue
-            if ! printf '%s' "$downloaded" | grep -Fxq "$(basename "$dir")"; then
+            if ! printf '%s\n%s' "$downloaded" "$LISTED" | grep -Fxq -- "$(basename "$dir")"; then
                 rm -rf "$dir"
                 echo "pruned $dir, which is no longer on $ENVIRONMENT"
             fi
