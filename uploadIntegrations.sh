@@ -108,9 +108,7 @@ paused=""
 for name in "${NAMES[@]}"; do
     if [ -f "$name/integration.json" ]; then
         src="${name%/}"
-    elif [ -f "$DIR/$name/integration.json" ]; then
-        src="$DIR/$name"
-    else
+    elif ! src=$(dirFor "$DIR" "$name" integration.json); then
         >&2 echo "error: '$name' is not an integration directory, nor one under $DIR"
         failures=$((failures + 1))
         continue
@@ -140,12 +138,17 @@ for name in "${NAMES[@]}"; do
         serverDir="$WORK/server"
         mine="$WORK/mine"
         rm -rf "$mine" && cp -R "$stage" "$mine"
+        if ! comparable "$mine"; then
+            >&2 echo "  error: $src has a file that is not valid JSON (above); not uploaded"
+            failures=$((failures + 1))
+            continue
+        fi
         # A server copy that cannot be read is a failure, not a change:
         # uploading on it would pause the integration for nothing.
         if ! fetchTo "$HOST/ihub-viewer/repository/integrations?format=flow-zip&id=$(urlEncode "$id")" \
                 "$serverZip" "$id" "application/zip" \
                 || ! unzipTo "$serverZip" "$serverDir" \
-                || ! comparable "$serverDir" >/dev/null 2>&1 || ! comparable "$mine"; then
+                || ! comparable "$serverDir" >/dev/null 2>&1; then
             >&2 echo "  error: could not read $ENVIRONMENT's copy of $id to compare it; not uploaded (--force skips the comparison)"
             failures=$((failures + 1))
             continue
@@ -161,6 +164,7 @@ for name in "${NAMES[@]}"; do
                 rm -f "$serverDir/$f"
             fi
         done
+        dropEmptyDirs "$serverDir"
         if diff -r -q "$serverDir" "$mine" > /dev/null; then
             echo "  unchanged on $ENVIRONMENT, skipped"
             continue
@@ -181,7 +185,7 @@ for name in "${NAMES[@]}"; do
         continue
     fi
 
-    code=$(curl $CURL_ARGS -s -o "$WORK/response.txt" -w "%{http_code}" -X POST \
+    code=$(curl $CURL_ARGS -sS -o "$WORK/response.txt" -w "%{http_code}" -X POST \
         -H "flow-token: $FLOW_TOKEN" -H "Content-Type: application/octet-stream" \
         "$HOST/ihub-viewer/repository/integrations?format=flow-zip" --data-binary "@$zipFile")
     curlStatus=$?
@@ -194,7 +198,7 @@ for name in "${NAMES[@]}"; do
 
     if [ "$wasActive" = true ]; then
         if [ "$RESUME" = true ]; then
-            code=$(curl $CURL_ARGS -s -o "$WORK/response.txt" -w "%{http_code}" -X POST \
+            code=$(curl $CURL_ARGS -sS -o "$WORK/response.txt" -w "%{http_code}" -X POST \
                 -H "flow-token: $FLOW_TOKEN" \
                 "$HOST/ihub-viewer/repository/integrations/reactivate?id=$(urlEncode "$id")")
             curlStatus=$?

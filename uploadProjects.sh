@@ -112,9 +112,7 @@ uploaded=0
 for name in "${NAMES[@]}"; do
     if [ -f "$name/metadata.json" ]; then
         src="${name%/}"
-    elif [ -f "$DIR/$name/metadata.json" ]; then
-        src="$DIR/$name"
-    else
+    elif ! src=$(dirFor "$DIR" "$name" metadata.json); then
         >&2 echo "error: '$name' is not a project directory, nor one under $DIR"
         failures=$((failures + 1))
         continue
@@ -122,8 +120,10 @@ for name in "${NAMES[@]}"; do
 
     id=$(jq -r '.id // empty' "$src/metadata.json") || { failures=$((failures + 1)); continue; }
     version=$(jq -r '.version // empty' "$src/metadata.json")
-    if [ -z "$id" ] || ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        >&2 echo "error: $src/metadata.json needs an id and a version such as 1.0.0"
+    # Any version the server stored is accepted back; the server says if it
+    # will not take one.
+    if [ -z "$id" ] || [ -z "$version" ]; then
+        >&2 echo "error: $src/metadata.json needs an id and a version"
         failures=$((failures + 1))
         continue
     fi
@@ -145,7 +145,7 @@ for name in "${NAMES[@]}"; do
         || { failures=$((failures + 1)); continue; }
 
     # Where the server is: its newest version of this project, if it has one.
-    code=$(curl $CURL_ARGS -s -o "$WORK/project.json" -w "%{http_code}" -H "flow-token: $FLOW_TOKEN" \
+    code=$(curl $CURL_ARGS -sS -o "$WORK/project.json" -w "%{http_code}" -H "flow-token: $FLOW_TOKEN" \
         "$HOST/ihub-viewer/repository/projects/$(urlEncode "$base")")
     curlStatus=$?
     newest=""
@@ -216,7 +216,7 @@ for name in "${NAMES[@]}"; do
         continue
     fi
 
-    code=$(curl $CURL_ARGS -s -o "$WORK/response.txt" -w "%{http_code}" -X POST \
+    code=$(curl $CURL_ARGS -sS -o "$WORK/response.txt" -w "%{http_code}" -X POST \
         -H "flow-token: $FLOW_TOKEN" -H "Content-Type: application/octet-stream" \
         -H "format: zip" -H "name: $versioned" \
         "$HOST/ihub-viewer/repository/recipes" --data-binary "@$zipFile")

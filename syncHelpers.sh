@@ -94,7 +94,7 @@ normaliseProject() {
         [ "$f" = "$dir/metadata.json" ] && continue
         [ -f "$f" ] && { rewriteJson "$f" || return 1; }
     done
-    return 0
+    dropEmptyDirs "$dir"
 }
 
 #------------------------------------------------------------------------------
@@ -109,7 +109,36 @@ normaliseIntegration() {
     for f in "$dir"/parts/*/*.json; do
         [ -f "$f" ] && { rewriteJson "$f" || return 1; }
     done
-    return 0
+    dropEmptyDirs "$dir"
+}
+
+#------------------------------------------------------------------------------
+# Remove empty directories under <dir>, and .DS_Store files. Git keeps no empty
+# directory, so a checkout never has one; dropping them on download and before
+# every comparison keeps a server zip that holds one from always differing.
+#------------------------------------------------------------------------------
+dropEmptyDirs() {
+    find "$1" -name .DS_Store -type f -delete
+    find "$1" -mindepth 1 -type d -empty -delete
+}
+
+#------------------------------------------------------------------------------
+# The directory under <root> for an id, if one exists: its own name, or its
+# fsName encoding, as the download scripts write it.
+# usage: dirFor <root> <id> <marker file>
+#------------------------------------------------------------------------------
+dirFor() {
+    local root="$1" id="$2" marker="$3" enc
+    if [ -f "$root/$id/$marker" ]; then
+        printf '%s' "$root/$id"
+        return 0
+    fi
+    enc=$(fsName "$id")
+    if [ -f "$root/$enc/$marker" ]; then
+        printf '%s' "$root/$enc"
+        return 0
+    fi
+    return 1
 }
 
 #------------------------------------------------------------------------------
@@ -118,7 +147,7 @@ normaliseIntegration() {
 #------------------------------------------------------------------------------
 fetchTo() {
     local url="$1" out="$2" context="$3" accept="${4:-*/*}" code curlStatus
-    code=$(curl $CURL_ARGS -s -o "$out" -w "%{http_code}" -H "flow-token: $FLOW_TOKEN" -H "Accept: $accept" "$url")
+    code=$(curl $CURL_ARGS -sS -o "$out" -w "%{http_code}" -H "flow-token: $FLOW_TOKEN" -H "Accept: $accept" "$url")
     curlStatus=$?
     validateHttpResponse "$curlStatus" "$code" "$context" "$out"
 }
@@ -131,11 +160,19 @@ unzipTo() {
 }
 
 #------------------------------------------------------------------------------
-# Replace <dest> with <src>, whole: the old directory is removed only once the
-# new one is ready, and nothing is left from it.
+# Replace <dest> with <src>, whole, so nothing is left from the old directory.
+# <src> is usually on another filesystem (mktemp's), where mv copies, so it is
+# moved beside <dest> first: the old directory is removed only once the new one
+# is fully there, and the last step is a same-filesystem rename.
 #------------------------------------------------------------------------------
 replaceDir() {
-    local src="$1" dest="$2"
+    local src="$1" dest="$2" next
+    next="$dest.downloading"
     mkdir -p "$(dirname "$dest")" || return 1
-    rm -rf "$dest" && mv "$src" "$dest"
+    rm -rf "$next"
+    if ! mv "$src" "$next"; then
+        rm -rf "$next"
+        return 1
+    fi
+    rm -rf "$dest" && mv "$next" "$dest"
 }

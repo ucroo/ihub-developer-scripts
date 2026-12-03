@@ -74,7 +74,13 @@ trap 'rm -rf "$WORK"' EXIT
 
 fetchTo "$HOST/ihub-viewer/repository/integrations" \
     "$WORK/integrations.json" "integration listing" "application/json" || exit 1
-ALL_IDS=$(jq -r '.[].id' "$WORK/integrations.json") || die "could not read the integration listing"
+# The listing gives an id-only placeholder (readable: false) for an integration
+# the caller may list but not read. Those are not downloaded, but pruning keeps
+# them: they are still on the server.
+ALL_IDS=$(jq -r '.[] | select(.readable != false and .id != null) | .id' "$WORK/integrations.json") \
+    || die "could not read the integration listing"
+UNREADABLE_IDS=$(jq -r '.[] | select(.readable == false and .id != null) | .id' "$WORK/integrations.json")
+LISTED=$(jq -r '.[] | select(.id != null) | .id' "$WORK/integrations.json" | while IFS= read -r i; do fsName "$i"; echo; done)
 
 failures=0
 TARGETS=""
@@ -85,6 +91,9 @@ else
     for name in "${NAMES[@]}"; do
         if printf '%s\n' "$ALL_IDS" | grep -Fxq -- "$name"; then
             TARGETS="${TARGETS}${name}"$'\n'
+        elif printf '%s\n' "$UNREADABLE_IDS" | grep -Fxq -- "$name"; then
+            >&2 echo "error: you may list integration '$name' on $ENVIRONMENT but not read it"
+            failures=$((failures + 1))
         else
             >&2 echo "error: there is no integration '$name' on $ENVIRONMENT"
             failures=$((failures + 1))
@@ -97,6 +106,15 @@ downloaded=""
 while IFS= read -r id; do
     [ -z "$id" ] && continue
     dirName=$(fsName "$id")
+    # Two ids can share a directory name: 'a b' encodes to a_SP_b, which is
+    # also an id of its own. Refuse rather than let one replace the other.
+    if printf '%s' "$downloaded" | grep -Fxq -- "$dirName" \
+            || { [ -f "$OUT/$dirName/integration.json" ] \
+                 && [ "$(jq -r '.id // empty' "$OUT/$dirName/integration.json" 2>/dev/null)" != "$id" ]; }; then
+        >&2 echo "error: $id would be written to $OUT/$dirName, which holds another integration; not downloaded"
+        failures=$((failures + 1))
+        continue
+    fi
     zip="$WORK/$dirName.zip"
     unpacked="$WORK/unpacked/$dirName"
 
@@ -140,7 +158,7 @@ if [ "$PRUNE" = true ]; then
         for dir in "$OUT"/*/; do
             dir="${dir%/}"
             [ -f "$dir/integration.json" ] || continue
-            if ! printf '%s' "$downloaded" | grep -Fxq -- "$(basename "$dir")"; then
+            if ! printf '%s\n%s' "$downloaded" "$LISTED" | grep -Fxq -- "$(basename "$dir")"; then
                 rm -rf "$dir"
                 echo "pruned $dir, which is no longer on $ENVIRONMENT"
             fi

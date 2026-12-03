@@ -119,6 +119,16 @@ downloaded=""
 while IFS=$'\t' read -r base id; do
     [ -z "$base" ] && continue
     dirName=$(fsName "$base")
+    # Two base ids can share a directory name: 'a b' encodes to a_SP_b, which
+    # is also an id of its own. Refuse rather than let one replace the other.
+    existing=""
+    [ -f "$OUT/$dirName/metadata.json" ] && existing=$(jq -r '.id // empty' "$OUT/$dirName/metadata.json" 2>/dev/null \
+        | sed -E 's/_[0-9]+_[0-9]+_[0-9]+$//')
+    if printf '%s' "$downloaded" | grep -Fxq -- "$dirName" || { [ -n "$existing" ] && [ "$existing" != "$base" ]; }; then
+        >&2 echo "error: $id would be written to $OUT/$dirName, which holds another project; not downloaded"
+        failures=$((failures + 1))
+        continue
+    fi
     zip="$WORK/$dirName.zip"
     unpacked="$WORK/unpacked/$dirName"
 
