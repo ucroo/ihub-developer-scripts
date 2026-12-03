@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+#
+# Shared by downloadProjects.sh, uploadProjects.sh, downloadIntegrations.sh and
+# uploadIntegrations.sh. Source it; it does nothing on its own.
+#
+# Those scripts keep projects and integrations in version control as unpacked
+# directories. Two rules make that work:
+#
+#   * Stable: downloading again with nothing changed on the server rewrites
+#     every file byte for byte, so `git status` shows only real changes. Fields
+#     the server stamps on every save (install time, source host) are dropped,
+#     JSON is pretty-printed with jq (key order kept), and a directory is
+#     replaced whole, so a file the server no longer has does not linger.
+#   * Round-trips: the directory zips back into what the server's own
+#     Download gave, so the upload scripts can send it back.
+#
+# Attachments (scripts, resource files) are never reformatted: their bytes are
+# what the server serves.
+
+die() {
+    >&2 echo "error: $*"
+    exit 1
+}
+
+require() {
+    command -v "$1" > /dev/null || die "$1 is not in the \$PATH"
+}
+
+# Fields the recipe store sets on every save. ProjectAPIs keeps the same set out
+# of the Files tab's documents; the server stamps them again on upload.
+PROJECT_STORE_FIELDS='["installTime","publishTime","originalPublishTime","parseWarnings","source"]'
+
+#------------------------------------------------------------------------------
+# A directory name for an id: the id itself when it is already file-safe,
+# otherwise the server's own stableFsName encoding (as uploadBundle.sh uses).
+#------------------------------------------------------------------------------
+fsName() {
+    local s="$1"
+    if [[ "$s" =~ ^[A-Za-z0-9._-]+$ && "$s" != "." && "$s" != ".." ]]; then
+        printf '%s' "$s"
+        return
+    fi
+    s=${s//_/_US_}
+    s=${s//\*/_A_}
+    s=${s//@/_AT_}
+    s=${s//\\/_BS_}
+    s=${s//:/_CL_}
+    s=${s//,/_CM_}
+    s=${s//^/_CT_}
+    s=${s//\$/_D_}
+    s=${s//\"/_DQ_}
+    s=${s//./_DT_}
+    s=${s//>/_GT_}
+    s=${s//#/_H_}
+    s=${s//</_LT_}
+    s=${s//|/_P_}
+    s=${s//%/_PC_}
+    s=${s//\?/_QM_}
+    s=${s//\//_S_}
+    s=${s// /_SP_}
+    s=${s//\'/_SQ_}
+    s=${s//\~/_T_}
+    printf '%s' "$s"
+}
+
+#------------------------------------------------------------------------------
+# Rewrite a JSON file with jq's pretty-printing, optionally through a filter.
+# usage: rewriteJson <file> [jq filter]
+#------------------------------------------------------------------------------
+rewriteJson() {
+    local file="$1" filter="${2:-.}" tmp
+    tmp=$(mktemp) || return 1
+    # Copy back rather than mv, so the file keeps its own permissions rather
+    # than mktemp's 600.
+    if jq "$filter" "$file" > "$tmp"; then
+        cat "$tmp" > "$file" && rm -f "$tmp"
+    else
+        rm -f "$tmp"
+        >&2 echo "error: jq could not rewrite $file"
+        return 1
+    fi
+}
+
+#------------------------------------------------------------------------------
+# Normalise an unpacked project in place: drop the store's fields from
+# metadata.json and pretty-print the recipe's own JSON files (metadata.json and
+# the part files beside it). Attachment directories are left alone.
+#------------------------------------------------------------------------------
+normaliseProject() {
+    local dir="$1" f
+    [ -f "$dir/metadata.json" ] || { >&2 echo "error: $dir has no metadata.json"; return 1; }
+    rewriteJson "$dir/metadata.json" "del(.[$PROJECT_STORE_FIELDS[]])" || return 1
+    for f in "$dir"/*.json; do
+        [ "$f" = "$dir/metadata.json" ] && continue
+        [ -f "$f" ] && { rewriteJson "$f" || return 1; }
+    done
+    return 0
+}
+
+#------------------------------------------------------------------------------
+# Normalise an unpacked integration in place: pretty-print integration.json,
+# withheld.json and every part. Attachment directories are left alone.
+#------------------------------------------------------------------------------
+normaliseIntegration() {
+    local dir="$1" f
+    [ -f "$dir/integration.json" ] || { >&2 echo "error: $dir has no integration.json"; return 1; }
+    rewriteJson "$dir/integration.json" || return 1
+    [ -f "$dir/withheld.json" ] && { rewriteJson "$dir/withheld.json" || return 1; }
+    for f in "$dir"/parts/*/*.json; do
+        [ -f "$f" ] && { rewriteJson "$f" || return 1; }
+    done
+    return 0
+}
+
+#------------------------------------------------------------------------------
+# GET a URL into a file, validating the response.
+# usage: fetchTo <url> <outFile> <context> [accept]
+#------------------------------------------------------------------------------
+fetchTo() {
+    local url="$1" out="$2" context="$3" accept="${4:-*/*}" code curlStatus
+    code=$(curl $CURL_ARGS -s -o "$out" -w "%{http_code}" -H "flow-token: $FLOW_TOKEN" -H "Accept: $accept" "$url")
+    curlStatus=$?
+    validateHttpResponse "$curlStatus" "$code" "$context" "$out"
+}
+
+#------------------------------------------------------------------------------
+# Unzip into a fresh directory. usage: unzipTo <zip> <dir>
+#------------------------------------------------------------------------------
+unzipTo() {
+    rm -rf "$2" && mkdir -p "$2" && unzip -q -o "$1" -d "$2"
+}
+
+#------------------------------------------------------------------------------
+# Replace <dest> with <src>, whole: the old directory is removed only once the
+# new one is ready, and nothing is left from it.
+#------------------------------------------------------------------------------
+replaceDir() {
+    local src="$1" dest="$2"
+    mkdir -p "$(dirname "$dest")" || return 1
+    rm -rf "$dest" && mv "$src" "$dest"
+}
