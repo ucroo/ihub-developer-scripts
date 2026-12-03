@@ -12,8 +12,10 @@
 #                to an integration directory
 #   --all        every integration directory under DIR
 #   --dir DIR    where integration directories are (default: src/main/integrations)
-#   --resume     resume each uploaded integration that was running on the
-#                server before the upload, which runs its onReactivate steps
+#   --resume     resume, running its onReactivate steps, each integration
+#                that was running before it was uploaded, and each integration
+#                named on the command line that is paused, uploaded or not.
+#                With --all, integrations that were paused stay paused.
 #   --force      upload even when the files match the server
 #   --dry-run    say what would be uploaded, and upload nothing
 #
@@ -94,6 +96,22 @@ fetchTo "$HOST/ihub-viewer/repository/integrations" \
 # An integration's directory, normalised as a download is and without the
 # files and fields an upload does not carry (withheld.json, and active, which
 # the server sets false on every upload), so two can be compared.
+# Resume an integration: run its onReactivate steps. Prints the outcome.
+resume() {
+    local id="$1" code curlStatus
+    code=$(curl $CURL_ARGS -sS -o "$WORK/response.txt" -w "%{http_code}" -X POST \
+        -H "flow-token: $FLOW_TOKEN" \
+        "$HOST/ihub-viewer/repository/integrations/reactivate?id=$(urlEncode "$id")")
+    curlStatus=$?
+    if validateHttpResponse "$curlStatus" "$code" "resume $id" "$WORK/response.txt"; then
+        echo "  resumed $id"
+        cat "$WORK/response.txt"; echo
+        return 0
+    fi
+    >&2 echo "  error: $id could not be resumed"
+    return 1
+}
+
 comparable() {
     local dir="$1"
     rm -f "$dir/withheld.json"
@@ -167,6 +185,17 @@ for name in "${NAMES[@]}"; do
         dropEmptyDirs "$serverDir"
         if diff -r -q "$serverDir" "$mine" > /dev/null; then
             echo "  unchanged on $ENVIRONMENT, skipped"
+            # A paused integration named with --resume is resumed even when
+            # unchanged: that is how one left paused by an earlier upload is
+            # brought back.
+            if [ "$RESUME" = true ] && [ "$ALL" != true ] && [ "$wasActive" != true ]; then
+                if [ "$DRY_RUN" = true ]; then
+                    echo "  dry run: would resume it"
+                elif ! resume "$id"; then
+                    paused="${paused}  ${id}"$'\n'
+                    failures=$((failures + 1))
+                fi
+            fi
             continue
         fi
         echo "  changed; it is $([ "$wasActive" = true ] && echo running || echo paused) on $ENVIRONMENT"
@@ -176,6 +205,7 @@ for name in "${NAMES[@]}"; do
         echo "  dry run: not uploaded"
         continue
     fi
+
 
     zipFile="$WORK/upload.zip"
     rm -f "$zipFile"
@@ -196,29 +226,19 @@ for name in "${NAMES[@]}"; do
     echo "  uploaded $id; it is now paused"
     uploaded=$((uploaded + 1))
 
-    if [ "$wasActive" = true ]; then
-        if [ "$RESUME" = true ]; then
-            code=$(curl $CURL_ARGS -sS -o "$WORK/response.txt" -w "%{http_code}" -X POST \
-                -H "flow-token: $FLOW_TOKEN" \
-                "$HOST/ihub-viewer/repository/integrations/reactivate?id=$(urlEncode "$id")")
-            curlStatus=$?
-            if validateHttpResponse "$curlStatus" "$code" "resume $id" "$WORK/response.txt"; then
-                echo "  resumed $id"
-                cat "$WORK/response.txt"; echo
-            else
-                >&2 echo "  error: $id was uploaded but could not be resumed"
-                paused="${paused}  ${id}"$'\n'
-                failures=$((failures + 1))
-            fi
-        else
-            paused="${paused}  ${id}"$'\n'
+    if [ "$RESUME" = true ] && { [ "$wasActive" = true ] || [ "$ALL" != true ]; }; then
+        if ! resume "$id"; then
+            [ "$wasActive" = true ] && paused="${paused}  ${id}"$'\n'
+            failures=$((failures + 1))
         fi
+    elif [ "$wasActive" = true ]; then
+        paused="${paused}  ${id}"$'\n'
     fi
 done
 
 echo "$uploaded uploaded, $failures failed"
 if [ -n "$paused" ]; then
-    echo "These were running before the upload and are now paused. Resume them on their pages, or upload again with --resume:"
-    printf '%s' "$paused"
+    echo "These were running before the upload and are now paused. Resume them on their pages, or name them again with --resume (an unchanged one is resumed without being uploaded):"
+    printf '%s' "$paused" | sed "s|^  |  $(basename "$0") $ENVIRONMENT |; s|\$| --resume|"
 fi
 [ "$failures" -eq 0 ]

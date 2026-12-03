@@ -107,10 +107,13 @@ while IFS= read -r id; do
     [ -z "$id" ] && continue
     dirName=$(fsName "$id")
     # Two ids can share a directory name: 'a b' encodes to a_SP_b, which is
-    # also an id of its own. Refuse rather than let one replace the other.
-    if printf '%s' "$downloaded" | grep -Fxq -- "$dirName" \
-            || { [ -f "$OUT/$dirName/integration.json" ] \
-                 && [ "$(jq -r '.id // empty' "$OUT/$dirName/integration.json" 2>/dev/null)" != "$id" ]; }; then
+    # also an id of its own. Refuse rather than let one replace the other. An
+    # integration.json that cannot be read (say, merge-conflict markers) is no
+    # conflict: downloading over it is how it gets repaired.
+    existing=""
+    [ -f "$OUT/$dirName/integration.json" ] \
+        && existing=$(jq -r '.id // empty' "$OUT/$dirName/integration.json" 2>/dev/null)
+    if printf '%s' "$downloaded" | grep -Fxq -- "$dirName" || { [ -n "$existing" ] && [ "$existing" != "$id" ]; }; then
         >&2 echo "error: $id would be written to $OUT/$dirName, which holds another integration; not downloaded"
         failures=$((failures + 1))
         continue

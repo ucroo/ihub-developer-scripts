@@ -129,7 +129,7 @@ uploadIntegrations.sh    ENV (INTEGRATION|DIR)... | --all  [--dir DIR] [--resume
 **Uploads skip anything unchanged.** Each one is compared with the server's copy first. Use `--dry-run` to see what would be sent.
 
 - *Projects*: the `version` in `metadata.json` decides where the upload goes. A version above the server's newest is saved as a new version. The newest version itself is replaced in place. An older version is refused unless you pass `--force`. You only need to change `version`; the uploaded id follows it.
-- *Integrations*: **an uploaded integration arrives paused**, even if it was running, so unchanged ones are skipped. `--resume` resumes the ones that were running before the upload, which runs their `onReactivate` steps. Parts are created or replaced, never removed, so deleting a part file does not delete it on the server.
+- *Integrations*: **an uploaded integration arrives paused**, even if it was running, so unchanged ones are skipped. `--resume` resumes the ones that were running before the upload, plus any you name that are paused, even if unchanged. That's how you bring back one an earlier upload left paused. Resuming runs their `onReactivate` steps. With `--all`, integrations that were already paused stay paused. Parts are created or replaced, never removed, so deleting a part file does not delete it on the server.
 
 Example:
 

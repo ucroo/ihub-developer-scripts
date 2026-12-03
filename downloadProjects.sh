@@ -75,8 +75,7 @@ trap 'rm -rf "$WORK"' EXIT
 fetchTo "$HOST/ihub-viewer/repository/recipes?summaryOnly=true&source=local" \
     "$WORK/recipes.json" "project listing" "application/json" || exit 1
 
-VERSIONS=$(jq -r '
-    def nums: (. // "0") | split(".") | map((capture("^(?<n>[0-9]+)")? // {n: "0"}).n | tonumber);
+VERSIONS=$(jq -r "$JQ_VERSION_KEY"'
     [ .[]
       | select(.readable != false and .id != null)
       | ("_" + ((.version // "") | gsub("\\."; "_"))) as $suffix
@@ -84,15 +83,21 @@ VERSIONS=$(jq -r '
           base: (if .version != null and (.id | endswith($suffix))
                  then .id[0:(.id | length) - ($suffix | length)] else .id end) } ]
     # by project, newest version first
-    | sort_by(.base, (.version | nums | map(-.)))
+    | group_by(.base) | map(sort_by(.version | vkey) | reverse) | flatten
     | .[] | [.base, .id] | @tsv' "$WORK/recipes.json") || die "could not read the project listing"
 
 # Every project the server lists, readable or not, as directory names. Pruning
 # keeps these: a project you may list but not read is not downloaded, but it is
-# still on the server. A placeholder has only an id, so its version suffix is
-# cut off the way a base id never ends.
-LISTED=$(jq -r '.[] | select(.id != null) | .id' "$WORK/recipes.json" | sed -E 's/_[0-9]+_[0-9]+_[0-9]+$//' | sort -u \
-    | while IFS= read -r b; do fsName "$b"; echo; done)
+# still on the server. A placeholder has only its versioned id, so its base is
+# not known for sure; pruning also keeps any directory a placeholder's id
+# starts with, followed by _ and a digit.
+LISTED=$(printf '%s\n' "$VERSIONS" | cut -f1 | sort -u | while IFS= read -r b; do [ -n "$b" ] && { fsName "$b"; echo; }; done)
+PLACEHOLDER_DIRS=$(jq -r '.[] | select(.readable == false and .id != null) | .id' "$WORK/recipes.json" \
+    | while IFS= read -r i; do fsName "$i"; echo; done)
+placeholderOf() {
+    printf '%s\n' "$PLACEHOLDER_DIRS" | awk -v d="$1_" \
+        'index($0, d) == 1 && substr($0, length(d) + 1, 1) ~ /[0-9]/ { found = 1 } END { exit !found }'
+}
 
 # Which versions to download, as `baseId <TAB> versionedId`.
 failures=0
@@ -121,9 +126,14 @@ while IFS=$'\t' read -r base id; do
     dirName=$(fsName "$base")
     # Two base ids can share a directory name: 'a b' encodes to a_SP_b, which
     # is also an id of its own. Refuse rather than let one replace the other.
+    # A metadata.json that cannot be read (say, merge-conflict markers) is no
+    # conflict: downloading over it is how it gets repaired.
     existing=""
-    [ -f "$OUT/$dirName/metadata.json" ] && existing=$(jq -r '.id // empty' "$OUT/$dirName/metadata.json" 2>/dev/null \
-        | sed -E 's/_[0-9]+_[0-9]+_[0-9]+$//')
+    if [ -f "$OUT/$dirName/metadata.json" ] \
+            && existingIdVersion=$(jq -r '[.id // "", .version // ""] | @tsv' "$OUT/$dirName/metadata.json" 2>/dev/null) \
+            && [ -n "${existingIdVersion%%$'\t'*}" ]; then
+        existing=$(baseIdOf "${existingIdVersion%%$'\t'*}" "${existingIdVersion#*$'\t'}")
+    fi
     if printf '%s' "$downloaded" | grep -Fxq -- "$dirName" || { [ -n "$existing" ] && [ "$existing" != "$base" ]; }; then
         >&2 echo "error: $id would be written to $OUT/$dirName, which holds another project; not downloaded"
         failures=$((failures + 1))
@@ -173,7 +183,8 @@ if [ "$PRUNE" = true ]; then
         for dir in "$OUT"/*/; do
             dir="${dir%/}"
             [ -f "$dir/metadata.json" ] || continue
-            if ! printf '%s\n%s' "$downloaded" "$LISTED" | grep -Fxq -- "$(basename "$dir")"; then
+            if ! printf '%s\n%s' "$downloaded" "$LISTED" | grep -Fxq -- "$(basename "$dir")" \
+                    && ! placeholderOf "$(basename "$dir")"; then
                 rm -rf "$dir"
                 echo "pruned $dir, which is no longer on $ENVIRONMENT"
             fi

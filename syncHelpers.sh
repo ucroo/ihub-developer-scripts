@@ -26,6 +26,31 @@ require() {
     command -v "$1" > /dev/null || die "$1 is not in the \$PATH"
 }
 
+# jq: `vkey` turns a version into a key that sorts and compares the way
+# versions do: numeric parts padded to the same length, so 1.2 equals 1.2.0, and
+# a release after its pre-release, so 1.0.0-beta is older than 1.0.0.
+JQ_VERSION_KEY='def vkey: (. // "0") | tostring
+    | (split("-") | .[0]) as $core | (split("-") | .[1:] | join("-")) as $pre
+    | ((($core | split(".") | map((capture("^(?<n>[0-9]+)")? // {n: "0"}).n | tonumber)) + [0,0,0,0,0,0])[0:6])
+      + [(if $pre == "" then 1 else 0 end), $pre];'
+
+#------------------------------------------------------------------------------
+# A project's base id from its id and version, the way the server and the
+# Projects page take it: the id less "_" + the version with dots as
+# underscores. An id that does not end so (a version bumped by hand, its id
+# left) loses an X_Y_Z suffix if it has one, as a base id never ends like that.
+# usage: baseIdOf <id> <version>
+#------------------------------------------------------------------------------
+baseIdOf() {
+    local id="$1" version="$2" suffix
+    suffix="_${version//./_}"
+    if [ -n "$version" ] && [ "${id%"$suffix"}" != "$id" ]; then
+        printf '%s' "${id%"$suffix"}"
+    else
+        printf '%s' "$id" | sed -E 's/_[0-9]+_[0-9]+_[0-9]+$//'
+    fi
+}
+
 # Fields the recipe store sets on every save. ProjectAPIs keeps the same set out
 # of the Files tab's documents; the server stamps them again on upload.
 PROJECT_STORE_FIELDS='["installTime","publishTime","originalPublishTime","parseWarnings","source"]'
@@ -162,17 +187,20 @@ unzipTo() {
 #------------------------------------------------------------------------------
 # Replace <dest> with <src>, whole, so nothing is left from the old directory.
 # <src> is usually on another filesystem (mktemp's), where mv copies, so it is
-# moved beside <dest> first: the old directory is removed only once the new one
-# is fully there, and the last step is a same-filesystem rename.
+# moved beside <dest> first, into a hidden directory of its own that no id's
+# directory can be: the old directory is removed only once the new one is fully
+# there, and the last step is a same-filesystem rename.
 #------------------------------------------------------------------------------
 replaceDir() {
-    local src="$1" dest="$2" next
-    next="$dest.downloading"
+    local src="$1" dest="$2" holder
     mkdir -p "$(dirname "$dest")" || return 1
-    rm -rf "$next"
-    if ! mv "$src" "$next"; then
-        rm -rf "$next"
+    holder=$(mktemp -d "$(dirname "$dest")/.replacing.XXXXXX") || return 1
+    if ! mv "$src" "$holder/new"; then
+        rm -rf "$holder"
         return 1
     fi
-    rm -rf "$dest" && mv "$next" "$dest"
+    rm -rf "$dest" && mv "$holder/new" "$dest"
+    local status=$?
+    rm -rf "$holder"
+    return $status
 }

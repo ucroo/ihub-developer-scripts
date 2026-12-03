@@ -84,11 +84,10 @@ source "$SCRIPT_DIR/setEnvForUpload.sh" "$ENVIRONMENT"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-# Compare two dotted versions: prints -1, 0 or 1.
+# Compare two versions: prints -1, 0 or 1.
 compareVersions() {
-    jq -n --arg a "$1" --arg b "$2" '
-        def nums: split(".") | map((capture("^(?<n>[0-9]+)")? // {n: "0"}).n | tonumber);
-        ($a | nums) as $x | ($b | nums) as $y
+    jq -n --arg a "$1" --arg b "$2" "$JQ_VERSION_KEY"'
+        ($a | vkey) as $x | ($b | vkey) as $y
         | if $x < $y then -1 elif $x > $y then 1 else 0 end'
 }
 
@@ -127,9 +126,7 @@ for name in "${NAMES[@]}"; do
         failures=$((failures + 1))
         continue
     fi
-    # A base id never ends like a version (the server refuses one that does),
-    # so whatever version suffix the id carries can be cut off.
-    base=$(printf '%s' "$id" | sed -E 's/_[0-9]+_[0-9]+_[0-9]+$//')
+    base=$(baseIdOf "$id" "$version")
     versioned="${base}_${version//./_}"
     echo "$src: $base version $version"
 
@@ -168,6 +165,12 @@ for name in "${NAMES[@]}"; do
                 continue
             fi
             echo "  rewriting version $version, older than the newest ($newest), as --force was given"
+        elif [ "$ordering" = "0" ] && [ "$version" != "$newest" ]; then
+            # 1.0 and 1.0.0 are one version written two ways, but the server
+            # keys versions by the string: uploading would make a second one.
+            >&2 echo "  error: version $version is $ENVIRONMENT's newest, $newest, written differently. Write it as $newest to replace it, or give a higher version."
+            failures=$((failures + 1))
+            continue
         elif [ "$ordering" = "0" ]; then
             # Same version: skip it if nothing changed.
             if [ "$FORCE" != true ]; then
